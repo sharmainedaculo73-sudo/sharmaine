@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CarGuard — Vehicle Alert System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+
+<!-- ══════════════════════════════════════════
+     FIREBASE CONFIG — Replace with YOUR values
+     Firebase Console → Project Settings → General → Your apps
+     ══════════════════════════════════════════ -->
+<script type="module">
+  // ─── PASTE YOUR FIREBASE CONFIG HERE ──────────────────────
+  const firebaseConfig = {
+  apiKey: "AIzaSyC2S4f7V5_YHJDURXICnxwzZuRj_LFfpQI",
+  authDomain: "carguard-e013d.firebaseapp.com",
+  databaseURL: "https://carguard-e013d-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "carguard-e013d",
+  storageBucket: "carguard-e013d.firebasestorage.app",
+  messagingSenderId: "783753174390",
+  appId: "1:783753174390:web:c7fc86e1add3eb0fe92e57",
+  measurementId: "G-5CJYJYN6TP"
+};
+
+  // ──────────────────────────────────────────────────────────
+
+  import { initializeApp }             from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getDatabase, ref, onValue, set, push, serverTimestamp }
+                                        from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getDatabase(app);
+
+  // Expose helpers globally so inline handlers can use them
+  window._db  = db;
+  window._ref = ref;
+  window._set = set;
+  window._dbReady = true;
+
+  // ─── FIREBASE LISTENERS ─────────────────────────────────────
+  function startListeners() {
+    // Main status node
+    onValue(ref(db, "/car_alarm/status"), (snap) => {
+      const data = snap.val();
+      if (data) handleStatusUpdate(data);
+    });
+
+    // Live sound level
+    onValue(ref(db, "/car_alarm/sound_level"), (snap) => {
+      updateSoundMeter(snap.val() || 0);
+    });
+
+    // Armed/disarmed
+    onValue(ref(db, "/car_alarm"), (snap) => {
+      const data = snap.val() || {};
+      updateDashboard(data);
+    });
+
+    // Alerts log
+    onValue(ref(db, "/car_alarm/alerts_log"), (snap) => {
+      const data = snap.val();
+      renderAlertLog(data);
+    });
+
+    setStatus("connected");
+  }
+
+  // Wait for DOM then start
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startListeners);
+  } else {
+    startListeners();
+  }
+
+  // ─── ARM / DISARM ───────────────────────────────────────────
+  window.toggleArmed = function(armed) {
+    set(ref(db, "/car_alarm/armed"), armed);
+    document.getElementById("btnArm").classList.toggle("active",  armed);
+    document.getElementById("btnDisarm").classList.toggle("active", !armed);
+  };
+
+  // ─── CLEAR ALERT ────────────────────────────────────────────
+  window.clearAlert = function() {
+    set(ref(db, "/car_alarm/status/triggered"), false);
+    hideAlertBanner();
+  };
+</script>
+
+<style>
+/* ═══════════════════════════════════════════
+   DESIGN SYSTEM — Industrial / Night-Ops HUD
+   ═══════════════════════════════════════════ */
+:root {
+  --bg-base:      #080c10;
+  --bg-panel:     #0d1219;
+  --bg-card:      #111820;
+  --bg-elevated:  #161f2b;
+  --border:       #1e2d3d;
+  --border-glow:  #0ff2;
+
+  --accent:       #00e5ff;
+  --accent-dim:   #00e5ff33;
+  --danger:       #ff3b3b;
+  --danger-dim:   #ff3b3b22;
+  --warning:      #ffaa00;
+  --success:      #00e676;
+  --success-dim:  #00e67622;
+
+  --text-1:       #e8f4f8;
+  --text-2:       #7a9ab0;
+  --text-3:       #3d5a70;
+
+  --font-mono:    'Share Tech Mono', monospace;
+  --font-main:    'Barlow', sans-serif;
+
+  --radius:       6px;
+  --glow:         0 0 20px #00e5ff22, 0 0 60px #00e5ff08;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { font-size: 16px; scroll-behavior: smooth; }
+
+body {
+  background: var(--bg-base);
+  color: var(--text-1);
+  font-family: var(--font-main);
+  min-height: 100vh;
+  overflow-x: hidden;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, #00e5ff08 0%, transparent 70%),
+    repeating-linear-gradient(0deg, transparent, transparent 40px, #ffffff03 40px, #ffffff03 41px),
+    repeating-linear-gradient(90deg, transparent, transparent 40px, #ffffff03 40px, #ffffff03 41px);
+}
+
+/* ─── SCANLINE overlay ─── */
+body::before {
+  content: '';
+  position: fixed; inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.15) 2px,
+    rgba(0,0,0,0.15) 4px
+  );
+  pointer-events: none;
+  z-index: 9999;
+}
+
+/* ─── HEADER ─── */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 2rem;
+  border-bottom: 1px solid var(--border);
+  background: #090d1388;
+  backdrop-filter: blur(12px);
+  position: sticky; top: 0; z-index: 100;
+}
+
+.logo {
+  display: flex; align-items: center; gap: 12px;
+}
+.logo-icon {
+  width: 38px; height: 38px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px;
+  box-shadow: 0 0 12px var(--accent);
+  animation: pulse-border 2s ease infinite;
+}
+@keyframes pulse-border {
+  0%, 100% { box-shadow: 0 0 8px var(--accent); }
+  50%       { box-shadow: 0 0 20px var(--accent), 0 0 40px var(--accent-dim); }
+}
+.logo-name {
+  font-size: 1.4rem;
+  font-weight: 900;
+  letter-spacing: 4px;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.logo-sub {
+  font-size: 0.6rem;
+  color: var(--text-3);
+  letter-spacing: 3px;
+  font-family: var(--font-mono);
+}
+
+#conn-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  padding: 4px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  letter-spacing: 2px;
+  transition: all 0.4s;
+}
+#conn-badge.connected {
+  border-color: var(--success);
+  color: var(--success);
+  background: var(--success-dim);
+  text-shadow: 0 0 8px var(--success);
+}
+#conn-badge.disconnected {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-dim);
+}
+
+/* ─── ALERT BANNER ─── */
+#alert-banner {
+  display: none;
+  background: linear-gradient(90deg, var(--danger-dim), transparent);
+  border-left: 4px solid var(--danger);
+  padding: 1rem 2rem;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  letter-spacing: 1px;
+  color: var(--danger);
+  animation: alarm-flash 0.8s ease infinite alternate;
+  position: relative;
+}
+#alert-banner.visible { display: flex; align-items: center; gap: 1rem; }
+@keyframes alarm-flash {
+  from { background: linear-gradient(90deg, #ff3b3b22, transparent); }
+  to   { background: linear-gradient(90deg, #ff3b3b44, transparent); }
+}
+#alert-banner .banner-icon { font-size: 1.5rem; }
+#alert-banner .banner-msg  { flex: 1; }
+#clear-btn {
+  background: none;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  padding: 4px 14px;
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  cursor: pointer;
+  letter-spacing: 1px;
+  transition: all 0.2s;
+}
+#clear-btn:hover { background: var(--danger); color: #fff; }
+
+/* ─── MAIN LAYOUT ─── */
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 2rem;
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-areas:
+    "status status controls"
+    "meter  meter  controls"
+    "log    log    log";
+}
+
+@media (max-width: 900px) {
+  main {
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      "status controls"
+      "meter  meter"
+      "log    log";
+  }
+}
+@media (max-width: 600px) {
+  main {
+    grid-template-columns: 1fr;
+    grid-template-areas: "status" "controls" "meter" "log";
+    padding: 1rem;
+  }
+}
+
+/* ─── CARD BASE ─── */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.5rem;
+  position: relative;
+  overflow: hidden;
+}
+.card::before {
+  content: '';
+  position: absolute; top: 0; left: 0; right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent-dim), transparent);
+}
+.card-label {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  letter-spacing: 3px;
+  color: var(--text-3);
+  text-transform: uppercase;
+  margin-bottom: 1rem;
+}
+
+/* ─── STATUS CARD ─── */
+.card-status { grid-area: status; }
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+}
+.stat-box {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+  text-align: center;
+}
+.stat-val {
+  font-family: var(--font-mono);
+  font-size: 1.8rem;
+  color: var(--accent);
+  line-height: 1;
+  margin-bottom: 4px;
+}
+.stat-label {
+  font-size: 0.65rem;
+  color: var(--text-3);
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+
+/* ALARM STATUS INDICATOR */
+.alarm-indicator {
+  display: flex; align-items: center; gap: 12px;
+  margin-top: 1.2rem;
+  padding: 0.8rem 1rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.indicator-dot {
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: all 0.4s;
+}
+.indicator-dot.safe    { background: var(--success); box-shadow: 0 0 10px var(--success); }
+.indicator-dot.danger  {
+  background: var(--danger);
+  box-shadow: 0 0 10px var(--danger);
+  animation: dot-blink 0.5s ease infinite alternate;
+}
+@keyframes dot-blink { from { opacity: 1; } to { opacity: 0.3; } }
+.indicator-text { font-size: 0.85rem; font-weight: 600; letter-spacing: 1px; }
+
+/* ─── SOUND METER ─── */
+.card-meter { grid-area: meter; }
+.meter-row  { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.6rem; }
+.meter-label { font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-3); width: 80px; }
+.meter-bar-wrap {
+  flex: 1; height: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  overflow: hidden;
+  position: relative;
+}
+.meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 2px;
+  transition: width 0.2s ease, background 0.3s;
+  background: linear-gradient(90deg, #00e676, #ffaa00, #ff3b3b);
+  background-size: 100vw 1px;
+  background-attachment: fixed;
+}
+/* threshold marker */
+.meter-bar-wrap::after {
+  content: '';
+  position: absolute;
+  left: calc(800 / 4095 * 100%);  /* threshold line at ADC 800 */
+  top: 0; bottom: 0;
+  width: 2px;
+  background: var(--danger);
+  opacity: 0.6;
+}
+.meter-val {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--accent);
+  width: 55px;
+  text-align: right;
+}
+
+.sound-big {
+  font-family: var(--font-mono);
+  font-size: 3.5rem;
+  color: var(--accent);
+  text-align: center;
+  line-height: 1;
+  margin: 1rem 0 0.3rem;
+  text-shadow: var(--glow);
+  transition: all 0.2s;
+}
+.sound-big.loud { color: var(--danger); text-shadow: 0 0 20px var(--danger); }
+.sound-sub {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: var(--text-3);
+  letter-spacing: 3px;
+}
+
+/* ─── CONTROLS ─── */
+.card-controls { grid-area: controls; }
+.control-section { margin-bottom: 1.5rem; }
+.ctrl-label {
+  font-size: 0.65rem;
+  color: var(--text-3);
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  margin-bottom: 0.6rem;
+}
+.btn-row { display: flex; gap: 8px; }
+.btn {
+  flex: 1;
+  padding: 10px 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 1px;
+  cursor: pointer;
+  transition: all 0.2s;
+  text-transform: uppercase;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn.active.green  { border-color: var(--success); color: var(--success); background: var(--success-dim); }
+.btn.active.red    { border-color: var(--danger);  color: var(--danger);  background: var(--danger-dim); }
+
+/* Notification toggle */
+.toggle-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.toggle-row:last-child { border-bottom: none; }
+.toggle-title { font-size: 0.85rem; font-weight: 600; }
+.toggle-desc  { font-size: 0.7rem; color: var(--text-3); margin-top: 2px; }
+.switch {
+  position: relative; width: 40px; height: 22px;
+}
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider {
+  position: absolute; inset: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  cursor: pointer;
+  transition: 0.3s;
+}
+.slider::before {
+  content: '';
+  position: absolute;
+  height: 14px; width: 14px;
+  left: 3px; bottom: 3px;
+  background: var(--text-3);
+  border-radius: 50%;
+  transition: 0.3s;
+}
+input:checked + .slider { background: var(--accent-dim); border-color: var(--accent); }
+input:checked + .slider::before { transform: translateX(18px); background: var(--accent); }
+
+/* ─── ALERT LOG ─── */
+.card-log { grid-area: log; }
+.log-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
+.log-table-wrap { overflow-x: auto; }
+table {
+  width: 100%; border-collapse: collapse;
+  font-family: var(--font-mono); font-size: 0.78rem;
+}
+th {
+  text-align: left;
+  padding: 8px 12px;
+  color: var(--text-3);
+  letter-spacing: 2px;
+  font-size: 0.65rem;
+  border-bottom: 1px solid var(--border);
+  font-weight: 400;
+}
+td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border)44;
+  color: var(--text-2);
+  vertical-align: middle;
+}
+tr:hover td { background: var(--bg-elevated); }
+.severity-pill {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 20px;
+  font-size: 0.65rem;
+  letter-spacing: 1px;
+}
+.sev-low    { background: var(--success-dim); color: var(--success); border: 1px solid var(--success)44; }
+.sev-medium { background: #ffaa0022;          color: var(--warning); border: 1px solid #ffaa0044; }
+.sev-high   { background: var(--danger-dim);  color: var(--danger);  border: 1px solid var(--danger)44; }
+.no-alerts  { text-align: center; padding: 2rem; color: var(--text-3); font-size: 0.8rem; letter-spacing: 2px; }
+
+/* ─── FOOTER ─── */
+footer {
+  text-align: center;
+  padding: 1.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: var(--text-3);
+  letter-spacing: 2px;
+  border-top: 1px solid var(--border);
+  margin-top: 1rem;
+}
+
+/* ─── NOTIFICATION TOAST ─── */
+#toast {
+  position: fixed;
+  bottom: 2rem; right: 2rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 1rem 1.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--accent);
+  box-shadow: var(--glow);
+  transform: translateY(100px);
+  opacity: 0;
+  transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  z-index: 200;
+  max-width: 320px;
+}
+#toast.show { transform: translateY(0); opacity: 1; }
+#toast.danger-toast { border-color: var(--danger); color: var(--danger); }
+</style>
+</head>
+<body>
+
+<!-- ─── HEADER ─── -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">🚗</div>
+    <div>
+      <div class="logo-name">CarGuard</div>
+      <div class="logo-sub">Vehicle Alert System</div>
+    </div>
+  </div>
+  <div id="conn-badge">◉ CONNECTING</div>
+</header>
+
+<!-- ─── ALERT BANNER ─── -->
+<div id="alert-banner">
+  <span class="banner-icon">🚨</span>
+  <span class="banner-msg" id="banner-msg">INTRUSION DETECTED — Vehicle tampered</span>
+  <button class="btn" id="clear-btn" onclick="clearAlert()">[ CLEAR ]</button>
+</div>
+
+<!-- ─── MAIN DASHBOARD ─── -->
+<main>
+
+  <!-- STATUS CARD -->
+  <div class="card card-status">
+    <div class="card-label">◈ System Status</div>
+    <div class="status-grid">
+      <div class="stat-box">
+        <div class="stat-val" id="stat-alerts">0</div>
+        <div class="stat-label">Total Alerts</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val" id="stat-peak">0</div>
+        <div class="stat-label">Peak Level</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val" id="stat-uptime">--</div>
+        <div class="stat-label">Last Seen</div>
+      </div>
+    </div>
+    <div class="alarm-indicator">
+      <div class="indicator-dot safe" id="alarm-dot"></div>
+      <div class="indicator-text" id="alarm-status-text">SYSTEM NOMINAL</div>
+    </div>
+  </div>
+
+  <!-- SOUND METER CARD -->
+  <div class="card card-meter">
+    <div class="card-label">◈ Live Sound Level</div>
+    <div class="sound-big" id="sound-big">0000</div>
+    <div class="sound-sub">ADC VALUE / 4095</div>
+    <div style="margin-top:1.4rem">
+      <div class="meter-row">
+        <span class="meter-label">CURRENT</span>
+        <div class="meter-bar-wrap">
+          <div class="meter-fill" id="meter-fill"></div>
+        </div>
+        <span class="meter-val" id="meter-val">0</span>
+      </div>
+    </div>
+    <div style="margin-top:0.8rem; font-family:var(--font-mono); font-size:0.65rem; color:var(--text-3);">
+      ▲ RED LINE = ALERT THRESHOLD (ADC 800)
+    </div>
+  </div>
+
+  <!-- CONTROLS CARD -->
+  <div class="card card-controls">
+    <div class="card-label">◈ Controls</div>
+
+    <div class="control-section">
+      <div class="ctrl-label">Alarm State</div>
+      <div class="btn-row">
+        <button class="btn active green" id="btnArm"    onclick="toggleArmed(true)">⚡ ARM</button>
+        <button class="btn"             id="btnDisarm"  onclick="toggleArmed(false)">⏸ DISARM</button>
+      </div>
+    </div>
+
+    <div class="control-section">
+      <div class="ctrl-label">Notifications</div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Browser Push</div>
+          <div class="toggle-desc">Native OS notification</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="togglePush" onchange="handlePushToggle(this.checked)" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Sound Alert</div>
+          <div class="toggle-desc">Alarm sound on trigger</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="toggleSound" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="control-section">
+      <div class="ctrl-label">Device Info</div>
+      <div style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-2);line-height:2;">
+        <div>IP: <span id="info-ip" style="color:var(--accent)">--</span></div>
+        <div>CHIP: <span id="info-chip" style="color:var(--accent)">--</span></div>
+        <div>FW: <span id="info-fw" style="color:var(--accent)">--</span></div>
+        <div>THRESHOLD: <span id="info-thresh" style="color:var(--accent)">800</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ALERT LOG -->
+  <div class="card card-log">
+    <div class="log-header">
+      <div class="card-label" style="margin:0">◈ Alert History</div>
+      <span id="log-count" style="font-family:var(--font-mono);font-size:0.7rem;color:var(--text-3);">0 EVENTS</span>
+    </div>
+    <div class="log-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>TIMESTAMP</th>
+            <th>SOUND LEVEL</th>
+            <th>SEVERITY</th>
+          </tr>
+        </thead>
+        <tbody id="log-body">
+          <tr><td colspan="4" class="no-alerts">No alerts recorded yet</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</main>
+
+<footer>CarGuard v1.0 — ESP32 + Firebase RTDB — IoT Vehicle Alert System</footer>
+
+<!-- Toast -->
+<div id="toast"></div>
+
+<!-- ─── JAVASCRIPT ─── -->
+<script>
+// ─── STATE ───────────────────────────────────────────────────
+let pushEnabled    = true;
+let soundEnabled   = true;
+let peakSoundSeen  = 0;
+let lastAlertTS    = null;
+let notifGranted   = false;
+
+// ─── INIT ────────────────────────────────────────────────────
+document.addEventListener("DOMContentLoaded", () => {
+  requestNotificationPermission();
+});
+
+async function requestNotificationPermission() {
+  if (!("Notification" in window)) return;
+  const perm = await Notification.requestPermission();
+  notifGranted = (perm === "granted");
+}
+
+// ─── FIREBASE DATA HANDLERS ──────────────────────────────────
+function handleStatusUpdate(data) {
+  if (data.triggered) {
+    showAlertBanner(data.timestamp, data.sound_level);
+    setAlarmState("danger");
+    if (soundEnabled) playAlarmSound();
+    sendPushNotification(data.sound_level, data.timestamp);
+  } else {
+    setAlarmState("safe");
+  }
+}
+
+function updateDashboard(data) {
+  // Alert count
+  if (data.alert_count !== undefined) {
+    document.getElementById("stat-alerts").textContent = data.alert_count;
+  }
+
+  // Last alert
+  if (data.last_alert) {
+    document.getElementById("stat-uptime").textContent = formatShortTime(data.last_alert);
+  }
+
+  // Device info
+  if (data.device_info) {
+    const d = data.device_info;
+    if (d.ip)        document.getElementById("info-ip").textContent    = d.ip;
+    if (d.chip_id)   document.getElementById("info-chip").textContent  = d.chip_id.toUpperCase();
+    if (d.firmware)  document.getElementById("info-fw").textContent    = d.firmware;
+    if (d.threshold) document.getElementById("info-thresh").textContent = d.threshold;
+  }
+
+  // Armed state
+  const armed = data.armed !== false;
+  document.getElementById("btnArm").classList.toggle("active", armed);
+  document.getElementById("btnArm").classList.toggle("green",  armed);
+  document.getElementById("btnDisarm").classList.toggle("active", !armed);
+  document.getElementById("btnDisarm").classList.toggle("red",    !armed);
+}
+
+function updateSoundMeter(val) {
+  val = Math.max(0, Math.min(4095, val));
+  const pct = (val / 4095 * 100).toFixed(1);
+  document.getElementById("meter-fill").style.width = pct + "%";
+  document.getElementById("meter-val").textContent  = val;
+
+  const bigEl = document.getElementById("sound-big");
+  bigEl.textContent = String(val).padStart(4, "0");
+  bigEl.classList.toggle("loud", val >= 800);
+
+  if (val > peakSoundSeen) {
+    peakSoundSeen = val;
+    document.getElementById("stat-peak").textContent = val;
+  }
+}
+
+function renderAlertLog(data) {
+  const tbody = document.getElementById("log-body");
+  if (!data) {
+    tbody.innerHTML = '<tr><td colspan="4" class="no-alerts">No alerts recorded yet</td></tr>';
+    document.getElementById("log-count").textContent = "0 EVENTS";
+    return;
+  }
+
+  const entries = Object.values(data).reverse(); // newest first
+  document.getElementById("log-count").textContent = entries.length + " EVENTS";
+
+  tbody.innerHTML = entries.map((e, i) => {
+    const lvl = e.sound_level || 0;
+    const sev = lvl >= 2000 ? "high" : lvl >= 800 ? "medium" : "low";
+    const sevLabel = sev.toUpperCase();
+    return `
+      <tr>
+        <td style="color:var(--text-3)">${entries.length - i}</td>
+        <td>${formatTimestamp(e.timestamp)}</td>
+        <td style="color:var(--accent);font-weight:600">${lvl} / 4095</td>
+        <td><span class="severity-pill sev-${sev}">${sevLabel}</span></td>
+      </tr>`;
+  }).join("");
+}
+
+// ─── ALERT BANNER ────────────────────────────────────────────
+function showAlertBanner(ts, lvl) {
+  const banner = document.getElementById("alert-banner");
+  document.getElementById("banner-msg").textContent =
+    `🚨 INTRUSION DETECTED — Sound level ${lvl} — ${formatTimestamp(ts)}`;
+  banner.classList.add("visible");
+}
+function hideAlertBanner() {
+  document.getElementById("alert-banner").classList.remove("visible");
+}
+window.hideAlertBanner = hideAlertBanner;
+
+// ─── ALARM STATE ─────────────────────────────────────────────
+function setAlarmState(state) {
+  const dot  = document.getElementById("alarm-dot");
+  const txt  = document.getElementById("alarm-status-text");
+  dot.className = "indicator-dot " + state;
+  if (state === "danger") {
+    txt.textContent = "⚠ INTRUSION DETECTED";
+    txt.style.color = "var(--danger)";
+  } else {
+    txt.textContent = "SYSTEM NOMINAL";
+    txt.style.color = "var(--text-1)";
+  }
+}
+
+// ─── PUSH NOTIFICATION ───────────────────────────────────────
+function sendPushNotification(level, ts) {
+  if (!pushEnabled || !notifGranted) return;
+  new Notification("🚨 CAR ALERT — CarGuard", {
+    body: `Intrusion detected! Sound level: ${level}/4095\n${formatTimestamp(ts)}`,
+    icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚗</text></svg>",
+    tag:  "car-alert",
+    requireInteraction: true
+  });
+}
+
+function handlePushToggle(checked) {
+  pushEnabled = checked;
+  if (checked && !notifGranted) requestNotificationPermission();
+  showToast(checked ? "Push notifications enabled" : "Push notifications disabled");
+}
+
+// ─── ALARM SOUND (Web Audio API) ─────────────────────────────
+function playAlarmSound() {
+  if (!soundEnabled) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const beep = (freq, start, dur) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.frequency.value = freq;
+      osc.type = "square";
+      gain.gain.setValueAtTime(0.3, ctx.currentTime + start);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+      osc.start(ctx.currentTime + start);
+      osc.stop(ctx.currentTime + start + dur + 0.01);
+    };
+    for (let i = 0; i < 4; i++) {
+      beep(880, i * 0.25, 0.15);
+      beep(660, i * 0.25 + 0.15, 0.08);
+    }
+  } catch(e) { /* Audio not supported */ }
+}
+
+// ─── STATUS ──────────────────────────────────────────────────
+function setStatus(s) {
+  const badge = document.getElementById("conn-badge");
+  badge.className = s;
+  badge.textContent = s === "connected" ? "◉ LIVE" : "◌ OFFLINE";
+}
+window.setStatus = setStatus;
+
+// ─── TOAST ───────────────────────────────────────────────────
+function showToast(msg, danger = false) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.className = "show" + (danger ? " danger-toast" : "");
+  setTimeout(() => t.className = "", 3000);
+}
+
+// ─── TIME HELPERS ─────────────────────────────────────────────
+function formatTimestamp(ts) {
+  if (!ts) return "--";
+  if (ts.startsWith("millis:")) return "+" + ts.split(":")[1] + "ms";
+  try {
+    return new Date(ts).toLocaleString("en-PH", {
+      month: "short", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit"
+    });
+  } catch { return ts; }
+}
+function formatShortTime(ts) {
+  if (!ts) return "--";
+  try {
+    const d = new Date(ts);
+    const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (diff < 60)   return diff + "s ago";
+    if (diff < 3600) return Math.floor(diff/60) + "m ago";
+    return Math.floor(diff/3600) + "h ago";
+  } catch { return "--"; }
+}
+</script>
+</body>
+</html>
